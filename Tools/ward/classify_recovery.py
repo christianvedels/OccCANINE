@@ -15,6 +15,12 @@ from .selection import attach_song_scores
 
 
 MODEL = "Christianvedel/OccCANINE_OCC1950"
+# Each pinned checkpoint must reproduce its codes for blacksmith, bookkeeper, coal miner and farm laborer.
+MODELS = {
+    "occ1950": {"repo": MODEL, "system": "OCC1950", "controls": [["501"], ["310"], ["650"], ["820"]]},
+    "hisco": {"repo": "Christianvedel/OccCANINE_s2s_mix", "system": "hisco",
+              "controls": [["83110"], ["33110"], ["71105"], ["99910"]]},
+}
 CHUNK_SIZE = 512
 
 
@@ -60,7 +66,7 @@ def predict_chunk(model, texts):
     expected_inputs = ("en[SEP]" + texts.model_input).tolist()
     if predictions.occ1.tolist() != expected_inputs:
         raise ValueError("Prediction inputs are misaligned.")
-    code_columns = [column for column in predictions if column.startswith("OCC1950_")]
+    code_columns = [column for column in predictions if column.startswith(f"{model.system}_")]
     codes = []
     for row in predictions[code_columns].itertuples(index=False, name=None):
         values = [str(value).strip() for value in row if pd.notna(value)]
@@ -98,15 +104,22 @@ def flag_single_codes(config, model, pairs):
     return pairs
 
 
-def load_model(output, model_manifest, source):
+def load_model(output, model_manifest, source, model_name="occ1950"):
     """Load the pinned checkpoint offline, record its settings and reproduce the control codes."""
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
     import torch
+    from huggingface_hub import snapshot_download
     from histocc import OccCANINE
     import histocc
 
+    spec = MODELS[model_name]
+    if spec["repo"] not in model_manifest:
+        raise ValueError(f"The model manifest does not pin {spec['repo']}.")
+    cached = Path(snapshot_download(repo_id=spec["repo"], local_files_only=True)).name
+    if cached != model_manifest[spec["repo"]]["revision"]:
+        raise ValueError(f"The cached {spec['repo']} revision {cached} is not the pinned revision.")
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
     batch_size = 32 if device.startswith("cuda") else 16
     if device.startswith("cuda"):
@@ -115,10 +128,11 @@ def load_model(output, model_manifest, source):
             raise RuntimeError("Not enough free GPU memory for the classification batch.")
         torch.cuda.set_per_process_memory_fraction(min(0.09, (free - 1024**3) / total))
     torch.set_num_threads(8)
-    model = OccCANINE(name=MODEL.split("/")[1], system="OCC1950", device=device,
+    model = OccCANINE(name=spec["repo"].split("/")[1], system=spec["system"], device=device,
                       batch_size=batch_size, verbose=False, hf=True)
     settings = {
-        "model": MODEL, "model_manifest": model_manifest, "histocc_source": histocc.__file__,
+        "model": spec["repo"], "revision": cached, "model_manifest": model_manifest,
+        "histocc_source": histocc.__file__,
         "versions": {name: version(name) for name in
                      ("torch", "transformers", "huggingface_hub", "safetensors", "pandas", "pyarrow")},
         "device": device, "batch_size": batch_size, "decode": "greedy", "language": "en",
@@ -129,7 +143,7 @@ def load_model(output, model_manifest, source):
                               "text_id": [-4, -3, -2, -1]})
     synthetic["model_input"] = model._prep_str(synthetic.occstr.tolist())
     control = predict_chunk(model, synthetic)
-    if control.predicted_codes.tolist() != [["501"], ["310"], ["650"], ["820"]]:
+    if control.predicted_codes.tolist() != spec["controls"]:
         raise ValueError("The pinned model did not reproduce the synthetic control codes.")
     control.to_parquet(output / "synthetic_check.parquet", index=False)
     return model, batch_size

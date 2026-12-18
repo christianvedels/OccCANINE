@@ -25,9 +25,10 @@ from .io import config_from, write_json
 
 
 ROLES = ("pop1", "pop2")
+RECORD_GROUPS = {"fathers": ROLES, "sons": ("son1",)}
 SCORES = {"pop1": "frlit_song_adj", "pop2": "frlit_song_adj2"}
-SCAN_YEARS = (1900, 1910)      # recovery_archives: scanned in full
-LOOKUP_YEARS = (1920, 1930)    # raw_sources: read from the prepared lookups
+SCAN_YEARS = (1900, 1910, 1940)  # recovery_archives or text_archives: scanned in full
+LOOKUP_YEARS = (1920, 1930)      # raw_sources: read from the prepared lookups
 CHUNK_SIZE = 2048
 BANDS = [(0.0, 0.5, "below 0.5"), (0.5, 0.9, "0.5 to 0.9"), (0.9, 1.01, "0.9 or above")]
 # The variants differ only in which father observations use the model's code.
@@ -41,31 +42,81 @@ def now():
 
 # Harvest ----------------------------------------------------------------------------------
 
-def father_observations(cohort):
-    """One row per father record (Census year, HISTID) used by the cohort, with its IPUMS code."""
+def observations(cohort, roles=ROLES):
+    """One row per person record (Census year, HISTID) the cohort uses in these roles, with its IPUMS code."""
     parts = []
-    for role in ROLES:
+    for role in roles:
         rows = cohort.loc[cohort[f"occ1950_{role}"].notna(),
                           [f"year_{role}", f"histid_{role}", f"age_{role}", f"occ1950_{role}"]]
         parts.append(rows.set_axis(["year", "histid", "age", "occ1950"], axis=1))
-    fathers = pd.concat(parts, ignore_index=True).drop_duplicates()
-    fathers["year"] = fathers.year.astype(int)
-    if fathers.duplicated(["year", "histid"]).any() or fathers.histid.isna().any() or fathers.histid.eq("").any():
-        raise ValueError("Each father record needs one identifier, age and code.")
-    return fathers.sort_values(["year", "histid"]).reset_index(drop=True)
+    records = pd.concat(parts, ignore_index=True).drop_duplicates()
+    records["year"] = records.year.astype(int)
+    if records.duplicated(["year", "histid"]).any() or records.histid.isna().any() or records.histid.eq("").any():
+        raise ValueError("Each person record needs one identifier, age and code.")
+    return records.sort_values(["year", "histid"]).reset_index(drop=True)
 
 
-def verify(fathers, raw):
+def son_records(config, cohort):
+    """Son records with a HISTID.
+
+    Ward attaches many 1930/1940 son records by household serial and person
+    number, so the cohort may leave the son's HISTID empty. It is then read from
+    the prepared census file for that year, provided the serial and person
+    number are unique there and the age and IPUMS code agree. Sons whose HISTID
+    is already known show whether the same lookup returns it.
+    """
+    from .io import database
+
+    columns = ["year_son1", "histid_son1", "serial_son1", "pernum_son1", "age_son1", "occ1950_son1"]
+    sons = cohort.loc[cohort.occ1950_son1.notna(), columns].drop_duplicates()
+    sons.columns = ["year", "histid", "serial", "pernum", "age", "occ1950"]
+    sons = sons.astype({"year": int, "serial": "int64", "pernum": "int64", "histid": "string"})
+    sons["histid"] = sons.histid.fillna("")
+    if sons.duplicated(["year", "serial", "pernum"]).any():
+        raise ValueError("Each son record needs one identifier, age and code.")
+    parts, audit = [], {}
+    for year, part in sons.groupby("year"):
+        path = config["workspace"] / "derived" / "census" / f"{year}.parquet"
+        with database(config) as db:
+            db.register("sons", part[["serial", "pernum"]])
+            census = db.execute(
+                "SELECT serial, pernum, histid AS census_histid, age AS census_age, occ1950 AS census_occ1950 "
+                "FROM (SELECT *, count(*) OVER (PARTITION BY serial, pernum) AS n FROM read_parquet(?)) "
+                "JOIN sons USING (serial, pernum) WHERE n = 1", [str(path)]).df()
+        part = part.merge(census, on=["serial", "pernum"], how="left", validate="1:1")
+        found = part.census_histid.fillna("").astype(str).ne("").to_numpy(dtype=bool)
+        consistent = found & part.census_age.eq(part.age).to_numpy(dtype=bool) & \
+            part.census_occ1950.eq(part.occ1950).to_numpy(dtype=bool)
+        had = part.histid.ne("").to_numpy(dtype=bool)
+        fill = ~had & consistent
+        part["id_source"] = np.where(had, "cohort", np.where(fill, "census_serial_pernum", "unresolved"))
+        part.loc[fill, "histid"] = part.loc[fill, "census_histid"].astype(str)
+        same = part.census_histid.astype(object).eq(part.histid.astype(object)).to_numpy(dtype=bool)
+        audit[int(year)] = {
+            "son_records": len(part), "histid_in_cohort": int(had.sum()),
+            "census_lookup_returns_cohort_histid": float(same[had].mean()) if had.any() else None,
+            "filled_from_census": int(fill.sum()), "unresolved": int((~had & ~fill).sum()),
+        }
+        parts.append(part.loc[part.id_source.ne("unresolved"), ["year", "histid", "age", "occ1950", "serial",
+                                                                "pernum", "id_source"]])
+    records = pd.concat(parts, ignore_index=True)
+    records["histid"] = records.histid.astype(str)
+    if records.duplicated(["year", "histid"]).any():
+        raise ValueError("A HISTID is used for two son records.")
+    return records.sort_values(["year", "histid"]).reset_index(drop=True), audit
+
+
+def verify(records, raw):
     """Join raw text by HISTID; unique, same age, male and non-empty text are required."""
     duplicate = raw.histid.duplicated(keep=False)
-    merged = fathers.merge(raw.loc[~duplicate], on="histid", how="left", indicator="raw_match", validate="1:1")
+    merged = records.merge(raw.loc[~duplicate], on="histid", how="left", indicator="raw_match", validate="1:1")
     matched = merged.raw_match.eq("both")
     consistent = matched & merged.raw_age.eq(merged.age) & merged.raw_sex.eq(1)
     text = merged.occstr.fillna("").str.strip().ne("")
     merged["usable_text"] = consistent & text
     merged["raw_match"] = merged.raw_match.astype(str)
     audit = {
-        "father_records": len(fathers), "matched": int(matched.sum()),
+        "records": len(records), "matched": int(matched.sum()),
         "duplicate_raw_ids": int(raw.loc[duplicate, "histid"].nunique()),
         "age_or_sex_mismatches": int((matched & ~consistent).sum()),
         "empty_text": int((consistent & ~text).sum()), "usable_text": int(merged.usable_text.sum()),
@@ -75,16 +126,16 @@ def verify(fathers, raw):
     return merged, audit
 
 
-def harvest_year(config, output, year):
-    fathers = pd.read_parquet(output / "fathers.parquet")
-    fathers = fathers.loc[fathers.year.eq(year)].reset_index(drop=True)
+def harvest_year(config, output, year, group="fathers"):
+    records = pd.read_parquet(output / f"{group}.parquet")
+    records = records.loc[records.year.eq(year)].reset_index(drop=True)
     if year in SCAN_YEARS:
         from .recovery import archive_layout, scan_texts
-        path = Path(config["recovery_archives"][str(year)])
+        path = Path({**config["recovery_archives"], **config.get("text_archives", {})}[str(year)])
         layout, layout_sha256 = archive_layout(path, year)
-        wanted = {identifier.encode("ascii") for identifier in fathers.histid}
-        records, people = scan_texts(path, year, layout, wanted)
-        raw = pd.DataFrame.from_records(records, columns=[
+        wanted = {identifier.encode("ascii") for identifier in records.histid}
+        scanned, people = scan_texts(path, year, layout, wanted)
+        raw = pd.DataFrame.from_records(scanned, columns=[
             "repair_histid", "occstr", "raw_age", "raw_sex", "raw_occ1950", "source_row", "encoding_fallback",
         ]).rename(columns={"repair_histid": "histid"})
         source = {"archive": str(path), "layout_sha256": layout_sha256, "person_rows_scanned": people}
@@ -92,14 +143,14 @@ def harvest_year(config, output, year):
         from .io import database
         path = config["workspace"] / "derived" / "raw" / f"{year}.parquet"
         with database(config) as db:
-            db.register("fathers", fathers[["histid"]])
+            db.register("wanted", records[["histid"]])
             raw = db.execute("SELECT r.histid, r.occstr, r.raw_age, r.raw_sex, r.raw_occ1950, r.source_row "
-                             "FROM read_parquet(?) r JOIN fathers USING (histid)", [str(path)]).df()
+                             "FROM read_parquet(?) r JOIN wanted USING (histid)", [str(path)]).df()
         raw["encoding_fallback"] = False  # The lookup audit counts non-UTF-8 text for the whole year.
         source = {"lookup": str(path), "lookup_audit": json.loads(path.with_suffix(".json").read_text())["counts"]}
     else:
-        raise ValueError(f"No raw source for {year} father records.")
-    merged, audit = verify(fathers, raw)
+        raise ValueError(f"No raw source for {year} {group} records.")
+    merged, audit = verify(records, raw)
     temporary = output / f"texts-{year}.parquet.part"
     merged.to_parquet(temporary, index=False, compression="zstd")
     temporary.replace(output / f"texts-{year}.parquet")
@@ -107,33 +158,42 @@ def harvest_year(config, output, year):
     print(json.dumps({"year": year, **audit}), flush=True)
 
 
-def harvest(config, config_path, output):
+def harvest(config, config_path, output, group="fathers"):
     from .jobs import execute_queue
 
+    roles = RECORD_GROUPS[group]
     output.mkdir(parents=True, exist_ok=False)
-    write_json(output / "status.json", {"state": "selecting_fathers", "updated": now()})
+    write_json(output / "status.json", {"state": f"selecting_{group}", "updated": now()})
+    fields = ("year", "histid", "age", "occ1950") + (("serial", "pernum") if group == "sons" else ())
     cohort = pd.read_parquet(config["workspace"] / "derived" / f"baseline_cohort_{config['cohort']}.parquet",
-                             columns=[f"{field}_{role}" for role in ROLES
-                                      for field in ("year", "histid", "age", "occ1950")])
-    fathers = father_observations(cohort)
-    years = sorted(int(year) for year in fathers.year.unique())
+                             columns=[f"{field}_{role}" for role in roles for field in fields])
+    if group == "sons":
+        records, identifiers = son_records(config, cohort)
+    else:
+        records, identifiers = observations(cohort, roles), None
+    years = sorted(int(year) for year in records.year.unique())
     if set(years) - set(SCAN_YEARS) - set(LOOKUP_YEARS):
-        raise ValueError(f"Unexpected father years: {years}")
-    fathers.to_parquet(output / "fathers.parquet", index=False, compression="zstd")
-    write_json(output / "fathers.json", {"cohort": config["cohort"], "father_records": len(fathers),
-                                         "by_year": {int(k): int(v) for k, v in fathers.year.value_counts().items()}})
+        raise ValueError(f"Unexpected {group} years: {years}")
+    records.to_parquet(output / f"{group}.parquet", index=False, compression="zstd")
+    write_json(output / f"{group}.json", {"cohort": config["cohort"], "roles": list(roles), "records": len(records),
+                                          "by_year": {int(k): int(v) for k, v in records.year.value_counts().items()},
+                                          "identifiers": identifiers})
     prefix = [sys.executable, "-u", "-m", "Tools.ward.recode_fathers", "--config", str(Path(config_path).resolve()),
-              "harvest-year", "--output", str(output), "--year"]
+              "harvest-year", "--group", group, "--output", str(output), "--year"]
     # The longest scan starts first; the lookups run once a worker is free.
-    order = sorted(years, key=lambda year: (year not in SCAN_YEARS, -int((fathers.year == year).sum())))
+    order = sorted(years, key=lambda year: (year not in SCAN_YEARS, -int((records.year == year).sum())))
     execute_queue([(f"text-{year}", prefix + [str(year)]) for year in order], output / "logs",
                   output / "status.json", workers=2)
 
 
 # Classification ---------------------------------------------------------------------------
 
-def classify(harvest_dir, model_manifest, output):
-    """Predict once per distinct model input; finished chunks are kept, so a rerun resumes."""
+def classify(harvest_dirs, model_manifest, output, model_name="occ1950"):
+    """Predict once per distinct model input; finished chunks are kept, so a rerun resumes.
+
+    Several harvests (e.g. fathers and sons) are coded together. A person record
+    found in more than one must carry the same text in each.
+    """
     from .classify_recovery import load_model, predict_chunk
 
     output.mkdir(parents=True, exist_ok=True)
@@ -142,13 +202,17 @@ def classify(harvest_dir, model_manifest, output):
         write_json(output / "status.json", {"state": state, "updated": now(), **fields})
 
     status("loading_model")
-    model, _ = load_model(output, model_manifest, harvest_dir)
-    texts = pd.concat([pd.read_parquet(harvest_dir / f"texts-{year}.parquet",
+    model, _ = load_model(output, model_manifest, [str(path) for path in harvest_dirs], model_name)
+    write_json(output / "vocabulary.json", {str(code): model.key_desc[index] for index, code in model.key.items()})
+    texts = pd.concat([pd.read_parquet(directory / f"texts-{year}.parquet",
                                        columns=["year", "histid", "occstr", "usable_text"])
-                       for year in (*SCAN_YEARS, *LOOKUP_YEARS) if (harvest_dir / f"texts-{year}.json").is_file()],
-                      ignore_index=True)
+                       for directory in harvest_dirs for year in (*SCAN_YEARS, *LOOKUP_YEARS)
+                       if (directory / f"texts-{year}.json").is_file()], ignore_index=True)
     texts = texts.loc[texts.usable_text].drop(columns="usable_text")
     texts["occstr"] = texts.occstr.str.strip()
+    texts = texts.drop_duplicates()
+    if texts.duplicated(["year", "histid"]).any():
+        raise ValueError("A person record has different texts in two harvests.")
     distinct = texts[["occstr"]].drop_duplicates().reset_index(drop=True)
     distinct["model_input"] = model._prep_str(distinct.occstr.tolist())
     texts = texts.merge(distinct, on="occstr", validate="m:1")
@@ -170,17 +234,17 @@ def classify(harvest_dir, model_manifest, output):
         temporary = path.with_suffix(".part")
         predict_chunk(model, part).to_parquet(temporary, index=False)
         temporary.replace(path)
-        status("predicting", unique_inputs=len(inputs), predicted=start + len(part), father_records=len(texts))
+        status("predicting", unique_inputs=len(inputs), predicted=start + len(part), records=len(texts))
 
     predictions = pd.concat([pd.read_parquet(path) for path in sorted(chunks.glob("*.parquet"))], ignore_index=True)
     if not predictions.text_id.equals(inputs.text_id):
         raise ValueError("Predictions do not cover the full list of unique inputs.")
     predictions.to_parquet(output / "predictions.parquet", index=False)
-    fathers = texts.merge(inputs[["model_input", "text_id"]], on="model_input", how="left", validate="m:1")
-    fathers = fathers.merge(predictions, on="text_id", how="left", validate="m:1")
-    fathers[["year", "histid", "text_id", "predicted_codes", "sequence_confidence"]].to_parquet(
-        output / "father_codes.parquet", index=False, compression="zstd")
-    status("complete", unique_inputs=len(inputs), father_records=len(fathers))
+    records = texts.merge(inputs[["model_input", "text_id"]], on="model_input", how="left", validate="m:1")
+    records = records.merge(predictions, on="text_id", how="left", validate="m:1")
+    records[["year", "histid", "text_id", "predicted_codes", "sequence_confidence"]].to_parquet(
+        output / "record_codes.parquet", index=False, compression="zstd")
+    status("complete", unique_inputs=len(inputs), records=len(records))
 
 
 # Analysis ---------------------------------------------------------------------------------
@@ -204,7 +268,8 @@ def father_codes(harvest_dir, classification):
     """Every father record with its IPUMS code, the model's code and the reason one is missing."""
     texts = pd.concat([pd.read_parquet(path, columns=["year", "histid", "occ1950", "usable_text"])
                        for path in sorted(harvest_dir.glob("texts-*.parquet"))], ignore_index=True)
-    codes = pd.read_parquet(classification / "father_codes.parquet")
+    path = classification / "record_codes.parquet"
+    codes = pd.read_parquet(path if path.is_file() else classification / "father_codes.parquet")
     merged = texts.merge(codes, on=["year", "histid"], how="left", validate="1:1")
     results = merged.predicted_codes.map(code_status)
     merged["status"] = results.map(lambda r: r[0])
@@ -338,12 +403,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", default="Tools/ward/server.json")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("harvest").add_argument("--output", type=Path, required=True)
+    gather = commands.add_parser("harvest")
+    gather.add_argument("--group", choices=sorted(RECORD_GROUPS), default="fathers")
+    gather.add_argument("--output", type=Path, required=True)
     year = commands.add_parser("harvest-year")
+    year.add_argument("--group", choices=sorted(RECORD_GROUPS), default="fathers")
     year.add_argument("--output", type=Path, required=True)
     year.add_argument("--year", type=int, required=True)
     predict = commands.add_parser("classify")
-    predict.add_argument("--harvest", type=Path, required=True)
+    predict.add_argument("--harvest", type=Path, nargs="+", required=True)
+    predict.add_argument("--model", choices=("occ1950", "hisco"), default="occ1950")
     predict.add_argument("--model-manifest", type=Path, required=True)
     predict.add_argument("--output", type=Path, required=True)
     compare = commands.add_parser("analyze")
@@ -354,11 +423,11 @@ def main():
     os.umask(0o077)
     config = None if args.command == "classify" else config_from(args.config)
     if args.command == "harvest":
-        harvest(config, args.config, args.output.resolve())
+        harvest(config, args.config, args.output.resolve(), args.group)
     elif args.command == "harvest-year":
-        harvest_year(config, args.output.resolve(), args.year)
+        harvest_year(config, args.output.resolve(), args.year, args.group)
     elif args.command == "classify":
-        classify(args.harvest, json.loads(args.model_manifest.read_text()), args.output)
+        classify(args.harvest, json.loads(args.model_manifest.read_text()), args.output, args.model)
     else:
         analyze(config, args.harvest, args.classification, args.output)
 

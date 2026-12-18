@@ -12,6 +12,9 @@
     "1900": "/data/data/IPUMS/IPUMS_1900_2.5.zip",
     "1910": "/data/data/IPUMS/IPUMS_1910_2.5.zip"
   },
+  "text_archives": {
+    "1940": "/data/data/IPUMS/IPUMS_1940_3.2.zip"
+  },
   "raw_sources": {
     "1920": {
       "layout": "/data/data/IPUMS/1920_2.5/us1920c_usa_res.yml",

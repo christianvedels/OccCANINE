@@ -20,13 +20,37 @@ def _cohort():
 
 
 def test_father_records_are_listed_once_per_census_year():
-    fathers = rf.father_observations(_cohort())
+    fathers = rf.observations(_cohort())
     assert fathers[["year", "histid", "occ1950"]].values.tolist() == [
         [1900, "f1", 100.0], [1900, "f2", 970.0], [1910, "f1-later", 100.0], [1910, "f3", 650.0]]
     inconsistent = _cohort()
     inconsistent.loc[2, "age_pop1"] = 31.0
     with pytest.raises(ValueError, match="one identifier"):
-        rf.father_observations(inconsistent)
+        rf.observations(inconsistent)
+
+
+def test_son_records_use_the_son_role():
+    cohort = _cohort().assign(year_son1=[1940.0, 1930.0, 1940.0], histid_son1=["s1", "s2", "s1"],
+                              age_son1=[40.0, 33.0, 40.0], occ1950_son1=[100.0, 650.0, 100.0])
+    sons = rf.observations(cohort, rf.RECORD_GROUPS["sons"])
+    assert sons[["year", "histid", "occ1950"]].values.tolist() == [[1930, "s2", 650.0], [1940, "s1", 100.0]]
+
+
+def test_missing_son_histids_come_from_a_unique_consistent_census_match(tmp_path):
+    census = tmp_path / "workspace" / "derived" / "census"
+    census.mkdir(parents=True)
+    pd.DataFrame({"histid": ["s1", "s2", "s3", "s4", "s5a", "s5b"], "serial": [1, 2, 3, 4, 5, 5], "pernum": [1, 1, 1, 1, 2, 2],
+                  "age": [40, 38, 50, 41, 39, 39], "occ1950": [100, 650, 100, 810, 100, 100]}
+                 ).to_parquet(census / "1940.parquet")
+    cohort = pd.DataFrame({  # Known ID; filled; wrong age; not in the census; ambiguous serial and person number.
+        "year_son1": 1940.0, "histid_son1": pd.array(["s1", "", "", "", ""], dtype="string"),
+        "serial_son1": [1.0, 2.0, 3.0, 9.0, 5.0], "pernum_son1": [1.0, 1.0, 1.0, 1.0, 2.0],
+        "age_son1": [40.0, 38.0, 49.0, 41.0, 39.0], "occ1950_son1": [100.0, 650.0, 100.0, 810.0, 100.0]})
+    config = {"workspace": tmp_path / "workspace", "threads": 1, "memory_limit": "1GB"}
+    sons, audit = rf.son_records(config, pd.concat([cohort, cohort.iloc[[1]]], ignore_index=True))
+    assert sons[["histid", "id_source"]].values.tolist() == [["s1", "cohort"], ["s2", "census_serial_pernum"]]
+    assert audit == {1940: {"son_records": 5, "histid_in_cohort": 1, "census_lookup_returns_cohort_histid": 1.0,
+                            "filled_from_census": 1, "unresolved": 3}}
 
 
 def test_raw_text_must_be_unique_and_match_age_and_sex():
@@ -37,7 +61,7 @@ def test_raw_text_must_be_unique_and_match_age_and_sex():
                         "raw_occ1950": [100, 100, 100, 100, 100]})
     merged, audit = rf.verify(fathers, raw)
     assert merged.usable_text.tolist() == [True, False, False, False, False]
-    assert audit == {"father_records": 5, "matched": 3, "duplicate_raw_ids": 1, "age_or_sex_mismatches": 1,
+    assert audit == {"records": 5, "matched": 3, "duplicate_raw_ids": 1, "age_or_sex_mismatches": 1,
                      "empty_text": 1, "usable_text": 1, "raw_code_equals_extract_code": 1.0}
 
 
@@ -57,6 +81,23 @@ def test_lookup_years_read_the_prepared_raw_file(tmp_path):
     texts = pd.read_parquet(output / "texts-1920.parquet")
     assert texts[["histid", "occstr", "usable_text"]].values.tolist() == [["a", "coal miner", True]]
     assert json.loads((output / "texts-1920.json").read_text())["usable_text"] == 1
+
+
+def test_scan_years_read_the_archive_scan(tmp_path, monkeypatch):
+    from Tools.ward import recovery
+    monkeypatch.setattr(recovery, "archive_layout", lambda path, year: ({}, "layout-hash"))
+    monkeypatch.setattr(recovery, "scan_texts", lambda path, year, layout, wanted: (
+        [("s1", "farmer", 40, 1, 100, 7, False), ("zz", "clerk", 30, 1, 320, 8, False)], 99))
+    output = tmp_path / "harvest"
+    output.mkdir()
+    pd.DataFrame({"year": [1940], "histid": ["s1"], "age": [40.0], "occ1950": [100.0]}).to_parquet(
+        output / "sons.parquet")
+    config = {"recovery_archives": {}, "text_archives": {"1940": str(tmp_path / "1940.zip")}}
+    rf.harvest_year(config, output, 1940, "sons")
+    texts = pd.read_parquet(output / "texts-1940.parquet")
+    assert texts[["histid", "occstr", "usable_text"]].values.tolist() == [["s1", "farmer", True]]
+    audit = json.loads((output / "texts-1940.json").read_text())
+    assert audit["person_rows_scanned"] == 99 and audit["records"] == 1 and audit["usable_text"] == 1
 
 
 @pytest.mark.parametrize("codes, expected", [

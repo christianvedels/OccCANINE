@@ -262,6 +262,53 @@ with a direct score. On that common sample the father scores come from:
 The full baseline sample is reported for reference. Sons keep their IPUMS
 codes.
 
+HISCO codes and HISCO status scores
+-----------------------------------
+
+This run gives sons and fathers alike OccCANINE's HISCO code, from the
+OccCANINE_s2s_mix checkpoint, and replaces Ward's adjusted Song score with a
+HISCO status score. The Song score is defined on micro-occupations built from
+OCC1950, so it cannot score HISCO codes. The main score is CCC-HISCO from Clark,
+Cummins and Curtis (2024, Historical Methods 57:41-66). It was estimated from
+English marriage records 1837-1939 and has one value per HISCO code, without
+cohort, race or region. HISCAM-U2 from the same file is a second scale. The
+file is public (CC0) at https://doi.org/10.7910/DVN/0AZTNV; the run records
+its SHA-256. A code without its own score gets the mean of the table's codes
+in the same HISCO unit group, else minor group, else major group.
+
+The sons' text comes from the 1920 and 1930 lookups and a full scan of the
+1940 archive, listed under text_archives in server.json. Ward attaches many
+1930 and 1940 sons by household serial and person number, so the cohort can
+lack the son's HISTID. It is then read from the prepared census file, provided
+the serial and person number are unique there and the age and IPUMS code
+agree. The sons.json audit reports how often this lookup returns the HISTID
+that the cohort already has. The fathers' harvest from the run above is reused.
+
+    python -m Tools.ward.recode_fathers harvest --group sons --output /path/to/sons/harvest
+    python -m Tools.ward.recode_fathers classify --model hisco \
+        --harvest /path/to/fathers/harvest /path/to/sons/harvest \
+        --model-manifest /path/to/model_manifest_hisco.json --output /path/to/run/classification
+    python -m Tools.ward.hisco --fathers /path/to/fathers/harvest --sons /path/to/sons/harvest \
+        --classification /path/to/run/classification --scores /path/to/ccc_indices.csv \
+        --output /path/to/run/results
+
+The manifest must pin OccCANINE_s2s_mix, and the cached revision must match
+it. The estimates keep Ward's pairs and weights. They are restricted to pairs
+where the son and every father record have one occupational HISCO code with
+both scores, and are repeated for pairs whose codes all have their own
+CCC-HISCO value. On each sample, the scores come from:
+  - Ward's adjusted Song score;
+  - CCC-HISCO;
+  - HISCAM-U2.
+The age adjustment is redone for each. The scales differ, so each estimate
+also carries the weighted SDs of the age-adjusted son and father scores and
+the coefficient in standard deviations (coefficient x father SD / son SD;
+for OLS this is the correlation). results.json also reports the pairs
+by code status, how often each score came from a group mean, and the
+correlation with Ward's score. top_codes.csv lists the most frequent codes
+for sons and first fathers. IPUMS gives no HISCO codes for these years, so
+there is no direct IPUMS comparison.
+
 Return the final decisions JSON to the project owner. Validate and join it to
 the sample on the server:
 
