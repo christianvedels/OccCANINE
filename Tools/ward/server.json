@@ -1,0 +1,36 @@
+{
+  "workspace": "/data/projects/occcan-ward-cmd",
+  "archive": "/data/projects/occcan-ward-cmd/inputs/184542-V1.zip",
+  "cohort": 1900,
+  "reference_years": [1920, 1930, 1940],
+  "link_method": "abe_exact_conservative",
+  "seed": 12345,
+  "threads": 8,
+  "memory_limit": "64GB",
+  "chunk_size": 250000,
+  "recovery_archives": {
+    "1900": "/data/data/IPUMS/IPUMS_1900_2.5.zip",
+    "1910": "/data/data/IPUMS/IPUMS_1910_2.5.zip"
+  },
+  "raw_sources": {
+    "1920": {
+      "layout": "/data/data/IPUMS/1920_2.5/us1920c_usa_res.yml",
+      "data": "/data/data/IPUMS/1920_2.5/us1920c_usa_res.dat"
+    },
+    "1930": {
+      "layout": "/data/data/IPUMS/decrypted/1930_2.5/us1930d_usa_res.yml",
+      "archive": "/data/data/IPUMS/IPUMS_1930_2.5.zip"
+    }
+  },
+  "census": {
+    "1850": "/data/share1/ipums_dta/ipums_1850/usa_00076.dta.gz",
+    "1860": "/data/share1/ipums_dta/ipums_1860/usa_00078.dta.gz",
+    "1870": "/data/share1/ipums_dta/ipums_1870/usa_00103.dta.gz",
+    "1880": "/data/share1/ipums_dta/ipums_1880/usa_00077.dta.gz",
+    "1900": "/data/share1/ipums_dta/ipums_1900/usa_00110.dta.gz",
+    "1910": "/data/share1/ipums_dta/ipums_1910/usa_00111.dta.gz",
+    "1920": "/data/share1/ipums_dta/ipums_1920/usa_00113.dta.gz",
+    "1930": "/data/share1/ipums_dta/ipums_1930/usa_00116.dta.gz",
+    "1940": "/data/share1/ipums_dta/ipums_1940/usa_00117.dta.gz"
+  }
+}

@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Ward occupation review</title>
+<style>
+/*__REVIEW_STYLES__*/
+[hidden] { display: none !important; }
+.toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .55rem; margin: 0 0 1.2rem; }
+.tools { display: flex; flex-wrap: wrap; gap: .5rem; }
+.secondary { font: inherit; font-size: .87rem; padding: .36rem .68rem; border: 1px solid var(--rule);
+    border-radius: .38rem; background: white; color: var(--accent); cursor: pointer; }
+.login p { margin: .5rem 0; }
+.login .alert { margin: .75rem 0 0; }
+.progress-line { margin-top: .4rem; }
+#results-message { min-height: 1.35rem; margin: .65rem 0 0; }
+#completion p { margin-top: .5rem; }
+#industry-block { margin-bottom: .75rem; }
+#industry-block h2 { margin-bottom: .3rem; }
+.industry { font: 1.3rem/1.3 Georgia, serif; white-space: pre-wrap; overflow-wrap: anywhere; }
+.industry.blank { font: italic 1rem/1.4 "Segoe UI", system-ui, sans-serif; color: var(--muted); }
+#model-input { margin-top: .35rem; }
+</style>
+</head>
+<body>
+<header><div class="bar"><div class="brand">Ward <span>Occupation review</span></div><span id="reviewer-badge"></span></div></header>
+<main>
+<noscript><p class="alert">Enable JavaScript to open this review file.</p></noscript>
+<section class="panel login" id="locked">
+    <h1>Open the review sample</h1>
+    <p id="entry-hint">Use the access code supplied with this review.</p>
+    <form id="unlock">
+        <label>Reviewer name<input id="reviewer" maxlength="80" required autocomplete="name"></label>
+        <label id="key-label">Access code<input id="key" type="password" maxlength="100" required autocomplete="off"></label>
+        <button class="primary" id="unlock-button">Open review</button>
+        <p class="alert" id="unlock-error" role="alert" hidden></p>
+    </form>
+</section>
+<section id="app" hidden>
+    <div class="toolbar">
+        <span class="meta" id="storage-hint">Decisions save in this browser as you work.</span>
+        <div class="tools">
+            <label class="secondary" for="import-file">Restore decisions</label>
+            <input type="file" id="import-file" accept=".json,application/json" hidden>
+            <button class="secondary" id="export">Download decisions</button>
+        </div>
+    </div>
+    <div class="progress-line">
+        <span><strong id="review-count"></strong> reviewed</span>
+        <progress id="progress" aria-label="Review progress"></progress>
+    </div>
+    <p id="results-message" class="meta" role="status" aria-live="polite"></p>
+    <section class="panel" id="completion" hidden>
+        <h1>Review complete</h1>
+        <p>Download your decisions and return the JSON file to the project owner.</p>
+        <button class="secondary" id="browse">Revisit decisions</button>
+    </section>
+    <div id="case">
+        <div class="case-line"><h1 id="case-title"></h1><span class="pill" id="case-status"></span></div>
+        <div class="case-grid">
+            <section class="panel"><h2>Original occupation</h2>
+                <div class="occupation" id="occupation"></div>
+                <div id="industry-block" hidden><h2>Recorded industry</h2><div class="industry" id="industry"></div></div>
+                <p class="meta" id="census"></p>
+            </section>
+            <section class="panel"><h2>OccCANINE prediction</h2>
+                <ul class="codes" id="codes"></ul><p class="meta" id="confidence"></p>
+                <p class="meta" id="model-input" hidden>The model saw the occupation text only, not the industry.</p>
+            </section>
+        </div>
+        <section class="panel">
+            <h2>Your decision</h2>
+            <form id="decision">
+                <fieldset aria-label="Decision">
+                    <label class="action"><input type="radio" name="decision" value="accept" required><span>Accept</span></label>
+                    <label class="action"><input type="radio" name="decision" value="reject" required><span>Reject</span></label>
+                    <label class="action"><input type="radio" name="decision" value="correct" required><span>Correct</span></label>
+                </fieldset>
+                <div class="form-grid">
+                    <label>Corrected OCC1950 code(s) <span class="meta">For Correct only · separate several with commas</span>
+                        <input id="corrected" list="codebook" autocomplete="off" maxlength="80" placeholder="Find a code, or e.g. 100, 650">
+                        <datalist id="codebook"></datalist>
+                        <span class="meta" id="corrected-labels"></span>
+                    </label>
+                    <label>Review note <span class="meta">Optional</span><textarea id="note" rows="2" maxlength="2000"></textarea></label>
+                </div>
+                <p class="alert" id="decision-error" role="alert" hidden></p>
+                <button class="primary">Save and continue</button>
+            </form>
+        </section>
+        <nav aria-label="Cases">
+            <button class="secondary" id="previous">← Previous</button>
+            <button class="secondary" id="next-pending">Next unreviewed</button>
+            <button class="secondary" id="next">Next →</button>
+        </nav>
+    </div>
+</section>
+</main>
+<script type="application/json" id="sealed">__SEALED_SAMPLE__</script>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const actions = {accept: "Accepted", reject: "Rejected", correct: "Corrected"};
+const packet = JSON.parse(el("sealed").textContent);
+const requiresCode = packet.mode !== "plain";
+const industryRound = packet.package === "industry";
+if (!requiresCode) {
+    el("key-label").hidden = true;
+    el("key").required = false;
+    el("entry-hint").textContent = "Enter your name to begin.";
+}
+if (industryRound) {
+    document.title = "Ward industry review";
+    document.querySelector(".brand span").textContent = "Occupation review · with industry";
+    el("entry-hint").textContent += " Each case shows an occupation with one industry recorded for it. " +
+        "Judge the OCC1950 code for that occupation in that industry.";
+    el("model-input").hidden = false;
+}
+let sample, reviewer, storageKey, index;
+let reviews = new Map();
+const bytes = value => Uint8Array.from(atob(value), ch => ch.charCodeAt(0));
+
+function message(id, text) {
+    el(id).textContent = text;
+    el(id).hidden = !text;
+}
+
+// One or more distinct codebook codes, stored in the order given as "100,650".
+function parseCodes(text) {
+    const entries = String(text ?? "").split(",").map(part => part.trim());
+    const codes = entries.map(part => part.padStart(3, "0"));
+    if (!entries.every(part => /^[0-9]{1,3}$/.test(part)) || new Set(codes).size !== codes.length ||
+        !codes.every(code => Object.hasOwn(sample.labels, code))) return null;
+    return codes.join(",");
+}
+
+function showCodeLabels() {
+    const codes = el("corrected").value.split(",").map(part => part.trim()).filter(Boolean);
+    el("corrected-labels").textContent = codes.length > 1 || (codes.length === 1 && /^[0-9]{1,3}$/.test(codes[0]))
+        ? codes.map(part => {
+            const code = part.padStart(3, "0");
+            return `${code} ${sample.labels[code] || "not in codebook"}`;
+        }).join(" · ")
+        : "";
+}
+
+function decisionsFile() {
+    return {schema: 1, sample_id: sample.sample_id, reviewer,
+            decisions: [...reviews.values()].sort((a, b) => a.case_id - b.case_id)};
+}
+
+function readDecisions(file) {
+    if (file.schema !== 1 || file.sample_id !== sample.sample_id || file.reviewer !== reviewer ||
+        !Array.isArray(file.decisions)) {
+        throw Error("Choose a decisions file for this sample and reviewer name.");
+    }
+    const allowed = new Set(sample.cases.map(row => row.id));
+    const parsed = new Map();
+    for (const row of file.decisions) {
+        if (!allowed.has(row.case_id) || parsed.has(row.case_id) || !Object.hasOwn(actions, row.decision) ||
+            typeof row.note !== "string" || row.note.length > 2000 ||
+            typeof row.reviewed_at !== "string" || !row.reviewed_at.endsWith("Z") ||
+            !Number.isFinite(Date.parse(row.reviewed_at)) ||
+            (row.decision === "correct" ? parseCodes(row.corrected_code) !== row.corrected_code
+                                        : row.corrected_code !== null)) {
+            throw Error("The decisions file contains an invalid entry.");
+        }
+        parsed.set(row.case_id, row);
+    }
+    return parsed;
+}
+
+function persist() {
+    try {
+        localStorage.setItem(storageKey, JSON.stringify(decisionsFile()));
+    } catch {
+        message("storage-hint", "Browser storage is unavailable. Download decisions before closing the file.");
+    }
+}
+
+function nextPending() {
+    show(sample.cases.findIndex(row => !reviews.has(row.id)));
+}
+
+function show(position) {
+    index = position;
+    const n = sample.cases.length;
+    el("review-count").textContent = `${reviews.size.toLocaleString()} of ${n.toLocaleString()}`;
+    el("progress").max = n;
+    el("progress").value = reviews.size;
+    el("case").hidden = position < 0;
+    el("completion").hidden = position >= 0;
+    if (position < 0) return;
+    const row = sample.cases[position];
+    const saved = reviews.get(row.id);
+    el("case-title").textContent = `Case ${String(row.id).padStart(4, "0")}`;
+    el("case-status").textContent = saved ? actions[saved.decision] : "Unreviewed";
+    el("case-status").classList.toggle("pending", !saved);
+    el("occupation").textContent = row.occupation;
+    el("industry-block").hidden = !industryRound;
+    el("industry").textContent = row.industry || "No industry recorded";
+    el("industry").classList.toggle("blank", !row.industry);
+    el("census").textContent = industryRound
+        ? `Census ${row.years} · ${row.pairs} linked ${row.pairs === 1 ? "pair" : "pairs"} with this industry`
+        : `Census ${row.years}`;
+    el("confidence").textContent = `Model confidence ${row.confidence.toFixed(3)} · Band ${row.band} of 5`;
+    el("codes").replaceChildren();
+    for (const code of row.codes.length ? row.codes : [""]) {
+        const li = document.createElement("li");
+        const badge = document.createElement("span");
+        badge.className = "code";
+        badge.textContent = code || "—";
+        li.append(badge, " " + (code ? (sample.labels[code] || "Unrecognized code") : "No code proposed"));
+        el("codes").append(li);
+    }
+    for (const input of el("decision").querySelectorAll('input[name="decision"]')) {
+        input.checked = input.value === saved?.decision;
+    }
+    el("corrected").value = saved?.corrected_code || "";
+    showCodeLabels();
+    el("note").value = saved?.note || "";
+    el("previous").disabled = position === 0;
+    el("next").disabled = position === n - 1;
+    message("decision-error", "");
+}
+
+el("unlock").addEventListener("submit", async event => {
+    event.preventDefault();
+    const code = el("key").value.trim();
+    const name = el("reviewer").value.trim();
+    if (!name || (requiresCode && !code)) return;
+    if (requiresCode && !globalThis.crypto?.subtle) {
+        message("unlock-error", "Open the file directly in Chrome or Edge to unlock it.");
+        return;
+    }
+    el("unlock-button").disabled = true;
+    message("unlock-error", "");
+    try {
+        let result = bytes(packet.payload);
+        if (requiresCode) {
+            const encoder = new TextEncoder();
+            const digest = await crypto.subtle.digest("SHA-256", encoder.encode(code));
+            const key = await crypto.subtle.importKey("raw", digest, "AES-GCM", false, ["decrypt"]);
+            result = await crypto.subtle.decrypt(
+                {name: "AES-GCM", iv: bytes(packet.iv), additionalData: encoder.encode("ward-offline-review-v1")},
+                key, result);
+        }
+        sample = JSON.parse(new TextDecoder().decode(result));
+    } catch {
+        message("unlock-error", requiresCode ? "Could not unlock the sample. Check the access code."
+            : "Could not read the review sample. Download a fresh copy of this file.");
+        el("unlock-button").disabled = false;
+        return;
+    }
+    reviewer = name;
+    storageKey = "ward-review:" + sample.sample_id + ":" + reviewer.toLowerCase();
+    try {
+        const previous = localStorage.getItem(storageKey);
+        if (previous) reviews = readDecisions(JSON.parse(previous));
+    } catch {
+        message("storage-hint", "Saved browser progress could not be read. You can restore a downloaded file.");
+    }
+    for (const [value, label] of Object.entries(sample.labels).sort()) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = label;
+        el("codebook").append(option);
+    }
+    el("reviewer-badge").textContent = reviewer;
+    el("key").value = "";
+    el("locked").hidden = true;
+    el("app").hidden = false;
+    nextPending();
+});
+
+el("decision").addEventListener("submit", event => {
+    event.preventDefault();
+    const action = new FormData(event.target).get("decision");
+    if (!Object.hasOwn(actions, action)) return;
+    let correction = null;
+    if (action === "correct") {
+        correction = parseCodes(el("corrected").value);
+        if (correction === null) {
+            message("decision-error", "Enter one or more different OCC1950 codes from the codebook, separated by commas.");
+            el("corrected").focus();
+            return;
+        }
+    }
+    const case_id = sample.cases[index].id;
+    reviews.set(case_id, {case_id, decision: action, corrected_code: correction,
+                         note: el("note").value, reviewed_at: new Date().toISOString()});
+    persist();
+    message("results-message", `Decision saved for case ${String(case_id).padStart(4, "0")}.`);
+    nextPending();
+});
+
+el("corrected").addEventListener("input", showCodeLabels);
+el("previous").addEventListener("click", () => show(index - 1));
+el("next").addEventListener("click", () => show(index + 1));
+el("next-pending").addEventListener("click", nextPending);
+el("browse").addEventListener("click", () => show(0));
+el("export").addEventListener("click", () => {
+    const uri = URL.createObjectURL(new Blob([JSON.stringify(decisionsFile(), null, 2)], {type: "application/json"}));
+    const link = document.createElement("a");
+    link.href = uri;
+    const name = reviewer.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "reviewer";
+    link.download = `ward-${industryRound ? "industry-" : ""}decisions-${name}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(uri), 1000);
+    message("results-message", `Downloaded ${reviews.size.toLocaleString()} decisions.`);
+});
+el("import-file").addEventListener("change", async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    try {
+        if (file.size > 5_000_000) throw Error("The decisions file is too large.");
+        const imported = readDecisions(JSON.parse(await file.text()));
+        for (const [id, row] of imported) {
+            if (!reviews.has(id) || Date.parse(row.reviewed_at) >= Date.parse(reviews.get(id).reviewed_at)) {
+                reviews.set(id, row);
+            }
+        }
+        persist();
+        message("results-message", `Loaded ${imported.size.toLocaleString()} decisions from the file.`);
+        nextPending();
+    } catch (error) {
+        message("results-message", error instanceof SyntaxError ? "Choose a downloaded decisions JSON file." : error.message);
+    }
+    event.target.value = "";
+});
+</script>
+</body>
+</html>
