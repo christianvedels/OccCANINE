@@ -174,6 +174,17 @@ For a password-free version, use a separate HTML output path and replace
 name. This file contains the restricted texts without encryption and must
 be handled in the approved data environment.
 
+Return the final decisions JSON to the project owner. Validate and join it to
+the sample on the server:
+
+    python -m Tools.ward.offline_review export --workspace /path/to/private/review \
+        --returned /path/to/ward-decisions-reviewer.json \
+        --output /path/to/private/review/offline-decisions.csv
+
+The returned decisions and CSV omit the original occupation field and
+Census identifiers. The export preserves sampling probabilities and text IDs
+for analysis. It leaves any decisions entered in the online app untouched.
+
 Industry review round
 ---------------------
 
@@ -344,14 +355,3 @@ results.json also reports:
   - how many records the HISCO cells hold.
 The cell means are written to hisco_means_*.csv. They are built from
 restricted records and stay on the server.
-
-Return the final decisions JSON to the project owner. Validate and join it to
-the sample on the server:
-
-    python -m Tools.ward.offline_review export --workspace /path/to/private/review \
-        --returned /path/to/ward-decisions-reviewer.json \
-        --output /path/to/private/review/offline-decisions.csv
-
-The returned decisions and CSV omit the original occupation field and
-Census identifiers. The export preserves sampling probabilities and text IDs
-for analysis. It leaves any decisions entered in the online app untouched.
