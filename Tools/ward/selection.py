@@ -103,9 +103,12 @@ def demographic_eligibility(frame):
             & frame.race_pop1.eq(frame.race_son1) & frame.cohort_son1.gt(1830))
 
 
-def attach_song_scores(frame, occupation_crosswalk, regions, scores, *, fallback=True):
-    """Use Ward's fixed adjusted Song tables and role-specific fallback means.
+def attach_song_scores(frame, occupation_crosswalk, regions, scores, *, fallback=True, score="rlit_song_adj"):
+    """Use Ward's fixed Song tables and role-specific fallback means.
 
+    score is a column of Ward's table: rlit_song_adj (adjusted for race and
+    region, the default) or rlit_song (unadjusted). The son's column takes its
+    name, the fathers' get Ward's f-prefix and the second father a trailing 2.
     Fallback means must be fitted on the complete original selected sample,
     before filtering the final cohort. Recovery candidates should use direct
     score matches (fallback=False), as required by the focused application plan.
@@ -118,7 +121,7 @@ def attach_song_scores(frame, occupation_crosswalk, regions, scores, *, fallback
     keys = ["cohort", "race", "region", "microocc"]
     if scores.duplicated(keys).any():
         raise ValueError("Song score lookup must be unique on its four merge keys.")
-    for role, name in (("son1", "rlit_song_adj"), ("pop1", "frlit_song_adj"), ("pop2", "frlit_song_adj2")):
+    for role, name in (("son1", score), ("pop1", f"f{score}"), ("pop2", f"f{score}2")):
         part = out[[f"occ1950_{role}", f"statefip_{role}", f"race_{role}", f"cohort_{role}"]].copy()
         part.columns = ["occ1950", "statefip", "race", "cohort"]
         part["row"] = np.arange(len(part))
@@ -127,14 +130,14 @@ def attach_song_scores(frame, occupation_crosswalk, regions, scores, *, fallback
             part.loc[out.slave_desc.eq(1).to_numpy(), "microocc"] = -1
         part = part.merge(regions[["statefip", "region"]], on="statefip", how="left", validate="m:1")
         part["region"] = np.floor(part.region / 10)
-        part = part.merge(scores[keys + ["rlit_song_adj"]], on=keys, how="left", validate="m:1")
+        part = part.merge(scores[keys + [score]], on=keys, how="left", validate="m:1")
         part["major"] = np.floor(part.occ1950 / 100)
-        part["direct_score_match"] = part.rlit_song_adj.notna()
+        part["direct_score_match"] = part[score].notna()
         if fallback:
-            means = part.groupby(["major", "race", "region"], dropna=False).rlit_song_adj.transform("mean")
-            part["rlit_song_adj"] = part.rlit_song_adj.fillna(means)
+            means = part.groupby(["major", "race", "region"], dropna=False)[score].transform("mean")
+            part[score] = part[score].fillna(means)
         part = part.sort_values("row")
-        out[name] = part.rlit_song_adj.to_numpy()
+        out[name] = part[score].to_numpy()
         out[f"direct_score_{role}"] = part.direct_score_match.to_numpy()
         out[f"region_{role}"] = part.region.to_numpy()
     return out

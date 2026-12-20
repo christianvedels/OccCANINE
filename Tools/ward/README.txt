@@ -309,6 +309,42 @@ correlation with Ward's score. top_codes.csv lists the most frequent codes
 for sons and first fathers. IPUMS gives no HISCO codes for these years, so
 there is no direct IPUMS comparison.
 
+Where the gap to the HISCO scales comes from
+--------------------------------------------
+
+Ward's Figure 5A code estimates two Song scores. Both rank mean literacy
+within a birth cohort. The unadjusted score (rlit_song) ranks occupations.
+The adjusted score (rlit_song_adj) ranks occupation, race and region cells
+against each other, so race and region enter the score itself.
+The HISCO scales have neither race nor region, so hisco_gap reruns the
+estimates on the HISCO common sample with scores that change one thing at a
+time:
+  - Ward's adjusted score;
+  - its mean per OccCANINE HISCO code, birth cohort, race and region;
+  - Ward's unadjusted score;
+  - its mean per OccCANINE HISCO code and birth cohort;
+  - CCC-HISCO and HISCAM-U2.
+Both Song scores are read from Ward's table by his four keys, as in
+selection.attach_song_scores. The run stops unless the adjusted score
+reproduces the saved one for every direct match. The means are unweighted,
+over distinct person records (one per Census year and person) with a usable
+HISCO code. About 0.04% of the fathers' records have a different birth cohort,
+and so a different score, in different pairs; they count once per cohort. The
+run reuses the harvests and HISCO classification from above:
+
+    python -m Tools.ward.hisco_gap --fathers /path/to/fathers/harvest --sons /path/to/sons/harvest \
+        --classification /path/to/run/classification --scores /path/to/ccc_indices.csv \
+        --output /path/to/run/results
+
+results.json also reports:
+  - how often son and first father share race and region;
+  - the share of each Song score's variance within OCC1950 code and within
+    HISCO code (both by birth cohort);
+  - the correlations between all six scores;
+  - how many records the HISCO cells hold.
+The cell means are written to hisco_means_*.csv. They are built from
+restricted records and stay on the server.
+
 Return the final decisions JSON to the project owner. Validate and join it to
 the sample on the server:
 
